@@ -659,6 +659,9 @@
         .car-item button { background: #ef4444; color: white; border: none; padding: 6px 10px; cursor: pointer; }
         .add-car-form { background: #27272a; border: 1px solid rgba(255,255,255,0.1); padding: 16px; margin-bottom: 16px; }
         .add-car-form input { margin-bottom: 8px; }
+        .add-car-form .modal-hint { margin-top: -4px; margin-bottom: 8px; }
+        #newCarPlate { text-transform: uppercase; }
+        .modal-input.invalid { border-color: #ef4444; }
         
         /* ========== LOADING ========== */
         .loading {
@@ -906,6 +909,11 @@
                     <div class="menu-text"><h4>Calendário</h4><p>Marcar folgas</p></div>
                     <div class="menu-arrow">→</div>
                 </div>
+                <div class="menu-item" onclick="openModal('notifModal')">
+                    <div class="menu-icon">🔔</div>
+                    <div class="menu-text"><h4>Notificações</h4><p>Lembretes da meta do dia</p></div>
+                    <div class="menu-arrow">→</div>
+                </div>
                 <div class="menu-item" onclick="openModal('passwordModal')">
                     <div class="menu-icon">🔒</div>
                     <div class="menu-text"><h4>Senha</h4><p>Alterar sua senha</p></div>
@@ -1104,11 +1112,46 @@
                 <button class="add-type-btn" onclick="toggleAddCar()" style="margin-bottom:16px;">+ Adicionar Carro</button>
                 <div class="add-car-form" id="addCarForm" style="display:none;">
                     <input type="text" class="modal-input" id="newCarName" placeholder="Nome (Ex: Renault Kwid)">
-                    <input type="text" class="modal-input" id="newCarPlate" placeholder="Placa (Ex: ABC-1234)">
-                    <input type="text" class="modal-input" id="newCarYear" placeholder="Ano (Ex: 2024)">
+                    <input type="text" class="modal-input" id="newCarPlate" placeholder="Placa (Ex: ABC-1234 ou ABC1D23)" maxlength="8" autocapitalize="characters" autocomplete="off" spellcheck="false">
+                    <div class="modal-hint">Aceita placa antiga (ABC-1234) ou Mercosul (ABC1D23)</div>
+                    <input type="text" class="modal-input" id="newCarYear" placeholder="Ano (Ex: 2024)" inputmode="numeric" maxlength="4">
                     <button class="modal-btn save" onclick="addCar()" style="width:100%;">Salvar Carro</button>
                 </div>
                 <div id="carsList"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Notificações -->
+    <div class="modal" id="notifModal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>Notificações</h3>
+                <button class="modal-close" onclick="closeModal('notifModal')">×</button>
+            </div>
+            <div class="modal-body">
+                <p style="color:#a1a1aa;font-size:14px;margin-bottom:16px;">Receba um lembrete quando você ainda não tiver batido a meta do dia. É opcional.</p>
+                <div class="modal-field">
+                    <label class="modal-label">Permissão do aparelho</label>
+                    <div class="modal-hint" id="notifPermStatus" style="margin-bottom:8px;"></div>
+                    <button class="add-type-btn" id="notifPermBtn" onclick="requestNotifPermission()">Permitir notificações</button>
+                </div>
+                <div class="modal-field">
+                    <label class="auth-checkbox-label">
+                        <input type="checkbox" id="notifEnabled">
+                        Lembrar quando não bater a meta do dia
+                    </label>
+                </div>
+                <div class="modal-field">
+                    <label class="modal-label">Repetir a cada</label>
+                    <select class="modal-select" id="notifInterval"></select>
+                    <div class="modal-hint">De 1 em 1 hora até 24 em 24 horas. Ao bater a meta do dia os lembretes param sozinhos e voltam às 00:00 do dia seguinte. Funciona com o app aberto ou em segundo plano no navegador.</div>
+                </div>
+                <button class="add-type-btn" onclick="testNotification()">Enviar notificação de teste</button>
+                <div class="modal-actions">
+                    <button class="modal-btn cancel" onclick="closeModal('notifModal')">Cancelar</button>
+                    <button class="modal-btn save" onclick="saveNotifications()">Salvar</button>
+                </div>
             </div>
         </div>
     </div>
@@ -1202,6 +1245,7 @@
             if (id === 'appsModal') setupAppsModal();
             if (id === 'expenseTypesModal') setupExpenseTypesModal();
             if (id === 'carsModal') setupCarsModal();
+            if (id === 'notifModal') setupNotifModal();
         }
 
         function closeModal(id) {
@@ -1242,6 +1286,8 @@
             document.getElementById('authScreen').style.display = 'none';
             document.getElementById('appScreen').style.display = 'block';
             updateUI();
+            startNotifScheduler();
+            setTimeout(maybeAskNotifPermission, 1000);
         }
 
         function switchAuthTab(tab) {
@@ -1593,6 +1639,7 @@
                 ],
                 specificOffDays: [],
                 kmSettings: { control: false, twoStep: false },
+                notifications: { enabled: false, intervalHours: 15 },
                 goalsHistory: {}
             };
         }
@@ -2086,10 +2133,30 @@
             }
         }
 
+        // ========== VALIDAÇÃO DE PLACA ==========
+        // Formato antigo: ABC1234 | Formato Mercosul: ABC1D23
+        const PLATE_OLD = /^[A-Z]{3}\d{4}$/;
+        const PLATE_MERCOSUL = /^[A-Z]{3}\d[A-Z]\d{2}$/;
+
+        function normalizePlate(value) {
+            return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        }
+
+        function isValidPlate(value) {
+            const p = normalizePlate(value);
+            return PLATE_OLD.test(p) || PLATE_MERCOSUL.test(p);
+        }
+
+        function formatPlate(value) {
+            const p = normalizePlate(value);
+            return PLATE_OLD.test(p) ? `${p.slice(0, 3)}-${p.slice(3)}` : p;
+        }
+
         // ========== CARROS ==========
         function setupCarsModal() {
             document.getElementById('addCarForm').style.display = 'none';
             ['newCarName', 'newCarPlate', 'newCarYear'].forEach(id => document.getElementById(id).value = '');
+            document.getElementById('newCarPlate').classList.remove('invalid');
             renderCars();
         }
 
@@ -2117,11 +2184,25 @@
         }
 
         async function addCar() {
+            if (!currentUser) return;
             const name = document.getElementById('newCarName').value.trim();
-            const plate = document.getElementById('newCarPlate').value.trim().toUpperCase();
+            const plateRaw = document.getElementById('newCarPlate').value.trim();
             const year = document.getElementById('newCarYear').value.trim();
             if (!name) {
                 showToast('Digite o nome do carro', 'error');
+                return;
+            }
+            if (!plateRaw) {
+                showToast('Informe a placa do carro', 'error');
+                return;
+            }
+            if (!isValidPlate(plateRaw)) {
+                showToast('Placa inválida. Use ABC-1234 ou ABC1D23', 'error');
+                return;
+            }
+            const plate = formatPlate(plateRaw);
+            if (cars.some(c => normalizePlate(c.plate) === normalizePlate(plate))) {
+                showToast('Essa placa já está cadastrada', 'error');
                 return;
             }
             if (year && !/^\d{4}$/.test(year)) {
@@ -2157,6 +2238,267 @@
             } catch (e) {
                 console.error('Erro ao remover carro:', e);
                 showToast('Erro ao remover carro', 'error');
+            } finally {
+                hideLoading();
+            }
+        }
+
+        // ========== NOTIFICAÇÕES ==========
+        let swRegistration = null;
+        let notifTimer = null;
+        let midnightTimer = null;
+        let notifListenersReady = false;
+
+        function notifSupported() { return 'Notification' in window; }
+
+        function getNotifSettings() {
+            const n = settings.notifications || {};
+            const h = Number(n.intervalHours);
+            return { enabled: !!n.enabled, intervalHours: (h >= 1 && h <= 24) ? h : 15 };
+        }
+
+        function notifKey(name) { return `${name}_${currentUser ? currentUser.uid : 'anon'}`; }
+
+        // Meta do dia: usa a meta mínima (ou a máxima, se não houver mínima)
+        function getTodayGoalStatus() {
+            const now = new Date();
+            const todayStr = getLocalDateStr(now);
+            const goal = (settings.monthlyGoalMin || 0) > 0 ? settings.monthlyGoalMin : (settings.monthlyGoal || 0);
+            if (!goal) return { applicable: false };
+
+            const monthTrans = transactions.filter(t => t.date && t.date.startsWith(getMonthKey(now)));
+            const incomeList = monthTrans.filter(t => t.type === 'income');
+            const todayIncome = sumAmounts(incomeList.filter(t => t.date === todayStr));
+            const incomeBeforeToday = sumAmounts(incomeList) - todayIncome;
+
+            const isWorkDay = (settings.workDays || []).includes(now.getDay()) && !(settings.specificOffDays || []).includes(todayStr);
+            if (!isWorkDay && todayIncome === 0) return { applicable: false };
+
+            const plan = getMonthPlan(now.getFullYear(), now.getMonth(), monthTrans);
+            const plannedToday = plan.futureDays + (todayIncome > 0 ? 1 : 0);
+            const remaining = Math.max(0, goal - incomeBeforeToday);
+            const target = plannedToday > 0 ? remaining / plannedToday : remaining;
+            return { applicable: true, target, todayIncome, hit: todayIncome >= target };
+        }
+
+        async function sendNotification(title, body) {
+            try {
+                if (!notifSupported() || Notification.permission !== 'granted') return false;
+                const options = { body, tag: 'driver-finance-meta', renotify: true };
+                let reg = swRegistration;
+                if (!reg && navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+                    reg = await navigator.serviceWorker.getRegistration();
+                }
+                if (reg && reg.showNotification) {
+                    await reg.showNotification(title, options);
+                    return true;
+                }
+                new Notification(title, options);
+                return true;
+            } catch (e) {
+                console.error('Erro ao enviar notificação:', e);
+                return false;
+            }
+        }
+
+        // Monta o texto da notificação com a mesma lógica da aba Orientação (em texto simples)
+        function buildGuidanceNotification(status) {
+            const now = new Date();
+            const goalMax = settings.monthlyGoal || 0;
+            const goalMin = settings.monthlyGoalMin || 0;
+            const monthTrans = transactions.filter(t => t.date && t.date.startsWith(getMonthKey(now)));
+            const income = sumAmounts(monthTrans.filter(t => t.type === 'income'));
+            const expense = sumAmounts(monthTrans.filter(t => t.type === 'expense'));
+            const plan = getMonthPlan(now.getFullYear(), now.getMonth(), monthTrans);
+            const missing = Math.max(0, status.target - status.todayIncome);
+            const parts = [];
+
+            // Hoje
+            parts.push(status.todayIncome > 0
+                ? `Você fez ${formatCurrency(status.todayIncome)} hoje e faltam ${formatCurrency(missing)} para a meta do dia (${formatCurrency(status.target)}).`
+                : `Ainda sem recebimentos hoje. A meta do dia é ${formatCurrency(status.target)}.`);
+
+            // Quanto fazer por dia
+            if (plan.futureDays > 0) {
+                const remainingMin = Math.max(0, goalMin - income);
+                const remainingMax = Math.max(0, goalMax - income);
+                if (goalMin > 0 && remainingMin > 0) {
+                    parts.push(`Para a mínima: ${formatCurrency(remainingMin / plan.futureDays)} por dia nos próximos ${plan.futureDays} dias de trabalho.`);
+                } else if (goalMax > 0 && remainingMax > 0) {
+                    parts.push(`Para a máxima: ${formatCurrency(remainingMax / plan.futureDays)} por dia nos próximos ${plan.futureDays} dias de trabalho.`);
+                }
+            }
+
+            // Projeção do mês
+            if (plan.workedDays > 0) {
+                const avg = income / plan.workedDays;
+                const projection = income + avg * plan.futureDays;
+                let verdict = '';
+                if (goalMax > 0 && projection >= goalMax) verdict = 'Nesse ritmo você bate a meta máxima.';
+                else if (goalMin > 0 && projection >= goalMin) verdict = 'Nesse ritmo você garante a mínima, mas não chega à máxima.';
+                else if (goalMin > 0) verdict = 'Nesse ritmo você fica abaixo da meta mínima.';
+                else if (goalMax > 0) verdict = 'Nesse ritmo você não chega à meta máxima.';
+                parts.push(`Projeção do mês: ${formatCurrency(projection)}. ${verdict}`.trim());
+            }
+
+            // Gastos
+            if (income > 0 && expense / income > 0.4) {
+                parts.push(`Seus gastos consomem ${percent(expense, income)} dos recebimentos; vale revisar.`);
+            }
+
+            return { title: 'Orientação: meta do dia pendente', body: parts.join(' ') };
+        }
+
+        async function checkNotifications() {
+            if (!currentUser || !notifSupported() || Notification.permission !== 'granted') return;
+            const cfg = getNotifSettings();
+            if (!cfg.enabled) return;
+
+            // Virou o dia: reativa os lembretes
+            const today = getLocalDateStr();
+            if (safeStorage.getItem(notifKey('notifDay')) !== today) {
+                safeStorage.setItem(notifKey('notifDay'), today);
+                safeStorage.setItem(notifKey('lastNotifAt'), '0');
+            }
+
+            const status = getTodayGoalStatus();
+            if (!status.applicable || status.hit) return; // meta batida: sem lembretes até amanhã
+
+            const last = Number(safeStorage.getItem(notifKey('lastNotifAt'))) || 0;
+            if (Date.now() - last < cfg.intervalHours * 3600000) return;
+
+            const msg = buildGuidanceNotification(status);
+            const ok = await sendNotification(msg.title, msg.body);
+            if (ok) safeStorage.setItem(notifKey('lastNotifAt'), String(Date.now()));
+        }
+
+        function scheduleMidnight() {
+            clearTimeout(midnightTimer);
+            const now = new Date();
+            const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+            midnightTimer = setTimeout(() => {
+                checkNotifications();
+                scheduleMidnight();
+            }, next - now + 200);
+        }
+
+        function startNotifScheduler() {
+            if (!swRegistration && 'serviceWorker' in navigator) {
+                navigator.serviceWorker.register('sw.js').then(r => { swRegistration = r; }).catch(() => { });
+            }
+            clearInterval(notifTimer);
+            notifTimer = setInterval(checkNotifications, 60000);
+            scheduleMidnight();
+            if (!notifListenersReady) {
+                notifListenersReady = true;
+                document.addEventListener('visibilitychange', () => { if (!document.hidden) checkNotifications(); });
+            }
+            setTimeout(checkNotifications, 2000);
+        }
+
+        // Pergunta uma única vez, de forma opcional, se a pessoa quer receber lembretes
+        async function maybeAskNotifPermission() {
+            if (!currentUser || !notifSupported()) return;
+            if (Notification.permission !== 'default') return;
+            if (safeStorage.getItem(notifKey('notifAsked'))) return;
+            safeStorage.setItem(notifKey('notifAsked'), '1');
+            const ok = await askConfirm('Quer receber lembretes quando ainda não tiver batido a meta do dia? É opcional e você pode mudar depois em Menu → Notificações.', 'Ativar', false);
+            if (!ok) return;
+            try {
+                const result = await Notification.requestPermission();
+                if (result === 'granted') {
+                    await saveSettings({ notifications: { enabled: true, intervalHours: getNotifSettings().intervalHours } });
+                    showToast('Notificações ativadas!', 'success');
+                    checkNotifications();
+                }
+            } catch (e) {
+                console.error('Erro ao pedir permissão:', e);
+            }
+        }
+
+        function updateNotifPermUI() {
+            const status = document.getElementById('notifPermStatus');
+            const btn = document.getElementById('notifPermBtn');
+            if (!notifSupported()) {
+                status.textContent = 'Este navegador não suporta notificações.';
+                btn.style.display = 'none';
+                return;
+            }
+            const p = Notification.permission;
+            status.textContent = p === 'granted'
+                ? '✅ Permitido neste aparelho'
+                : p === 'denied'
+                    ? '🚫 Bloqueado. Libere nas configurações do navegador (cadeado ao lado do endereço).'
+                    : 'Ainda não permitido';
+            btn.style.display = p === 'default' ? 'block' : 'none';
+        }
+
+        function setupNotifModal() {
+            const cfg = getNotifSettings();
+            const select = document.getElementById('notifInterval');
+            select.innerHTML = Array.from({ length: 24 }, (_, i) => i + 1)
+                .map(h => `<option value="${h}">${h === 1 ? 'A cada 1 hora' : `A cada ${h} horas`}</option>`).join('');
+            select.value = String(cfg.intervalHours);
+            document.getElementById('notifEnabled').checked = cfg.enabled;
+            updateNotifPermUI();
+        }
+
+        async function requestNotifPermission() {
+            if (!notifSupported()) {
+                showToast('Este navegador não suporta notificações', 'error');
+                return;
+            }
+            try {
+                const result = await Notification.requestPermission();
+                updateNotifPermUI();
+                if (result === 'granted') showToast('Permissão concedida!', 'success');
+                else if (result === 'denied') showToast('Permissão negada', 'error');
+            } catch (e) {
+                console.error('Erro ao pedir permissão:', e);
+                showToast('Não foi possível pedir a permissão', 'error');
+            }
+        }
+
+        async function testNotification() {
+            if (!notifSupported() || Notification.permission !== 'granted') {
+                showToast('Permita as notificações primeiro', 'error');
+                return;
+            }
+            const ok = await sendNotification('Driver Finance Pro', 'Notificação de teste: está funcionando!');
+            if (!ok) showToast('Não foi possível enviar a notificação', 'error');
+        }
+
+        async function saveNotifications() {
+            let enabled = document.getElementById('notifEnabled').checked;
+            const intervalHours = Number(document.getElementById('notifInterval').value) || 15;
+
+            if (enabled) {
+                if (!notifSupported()) {
+                    showToast('Este navegador não suporta notificações', 'error');
+                    enabled = false;
+                } else if (Notification.permission === 'default') {
+                    try { await Notification.requestPermission(); } catch (e) { }
+                }
+                if (enabled && notifSupported() && Notification.permission !== 'granted') {
+                    showToast('Sem permissão do aparelho, os lembretes ficam desligados', 'error');
+                    enabled = false;
+                }
+            }
+
+            showLoading();
+            try {
+                await saveSettings({ notifications: { enabled, intervalHours } });
+                closeModal('notifModal');
+                if (enabled) {
+                    safeStorage.setItem(notifKey('lastNotifAt'), '0');
+                    checkNotifications();
+                    showToast('Notificações salvas!', 'success');
+                } else {
+                    showToast('Configuração salva', 'success');
+                }
+            } catch (e) {
+                console.error('Erro ao salvar notificações:', e);
+                showToast('Erro ao salvar notificações', 'error');
             } finally {
                 hideLoading();
             }
@@ -2512,6 +2854,37 @@
             renderAppsGrid();
         });
 
+        // Placa: só deixa digitar caracteres que cabem no padrão de placa, posição por posição
+        // Posições 1-3: letras | 4: número | 5: letra (Mercosul) ou número (antiga) | 6-7: números
+        function maskPlate(raw) {
+            const chars = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').split('');
+            let out = '';
+            for (const ch of chars) {
+                const pos = out.length;
+                if (pos >= 7) break;
+                const isLetter = /[A-Z]/.test(ch);
+                const isDigit = /[0-9]/.test(ch);
+                if (pos <= 2 && isLetter) out += ch;
+                else if (pos === 3 && isDigit) out += ch;
+                else if (pos === 4 && (isLetter || isDigit)) out += ch;
+                else if (pos >= 5 && isDigit) out += ch;
+            }
+            // Placa antiga ganha hífen depois das 3 letras; Mercosul fica sem hífen
+            if (out.length >= 5 && /[0-9]/.test(out[4])) out = `${out.slice(0, 3)}-${out.slice(3)}`;
+            return out;
+        }
+
+        document.getElementById('newCarPlate').addEventListener('input', e => {
+            e.target.value = maskPlate(e.target.value);
+            const v = e.target.value;
+            e.target.classList.toggle('invalid', v.length > 0 && !isValidPlate(v));
+        });
+
+        // Ano: somente números
+        document.getElementById('newCarYear').addEventListener('input', e => {
+            e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4);
+        });
+
         function onEnter(ids, fn) {
             ids.forEach(id => {
                 const el = document.getElementById(id);
@@ -2547,4 +2920,4 @@
         }, 60000);
     </script>
 </body>
-</html>
+    </html>
